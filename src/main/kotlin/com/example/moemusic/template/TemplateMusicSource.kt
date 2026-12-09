@@ -14,7 +14,24 @@ class TemplateMusicSource(initialConfig: TemplateConfig = TemplateConfig()) :
     override val id: String = TemplatePlugin.SOURCE_ID
     override val displayName: LocalizedText = LocalizedText.key("source.example.template")
 
+    /**
+     * Set to `false` when `getTrackInfo(...)` does not supply deferred play-time metadata such as
+     * synchronized lyrics. Leaving the default `true` causes core to make an extra `getTrackInfo`
+     * lookup before playback starts whenever `TrackInfo.lyricsFetched` is `false`.
+     */
+    override val supportsDeferredMetadataRefresh: Boolean = false
+
+    /**
+     * Set to `false` when this source does not implement `getAutoplayTracks()`, or compute it
+     * dynamically from config (e.g. `config.enabled && config.autoplayPlaylistId.isNotBlank()`).
+     * This prevents core from polling unconfigured sources during autoplay refreshes or rate-limit
+     * fallback checks.
+     */
+    override val supportsAutoplay: Boolean = false
+
     fun updateConfig(config: TemplateConfig) {
+        // If you add local metadata/search caches, clear them here and guard in-flight writes
+        // with a config generation counter so stale pre-update fetches cannot repopulate the cache.
         this.config = config
     }
 
@@ -23,19 +40,35 @@ class TemplateMusicSource(initialConfig: TemplateConfig = TemplateConfig()) :
             return UserResult.Error(disabledMessage())
         }
 
+        val offset = query.offset.coerceAtLeast(0)
+        val limit = (query.limit.takeIf { it > 0 } ?: 20).coerceAtMost(50)
+
         // Return SelectionEntry rows from your upstream search. Empty search is a successful page.
-        val entries = if (DEMO_TRACK.title.contains(query.query.trim(), ignoreCase = true)) {
+        // Notes for real upstream integrations:
+        // - Core computes `hasMore` from `offset + entries.size < total`; always clamp `total` to
+        //   `offset + entries.size` when upstream returns an empty page or reaches the final page.
+        // - If you cache search results, prefer immutable per-page cache entries over mutable streams.
+        // - Do NOT retry rate-limit responses (HTTP 412/429 or platform throttle codes); surface
+        //   `SourceRateLimitException` (or `error.moemusic.source.rate_limit`) so core opens its
+        //   per-source SEARCH circuit breaker without affecting active playback.
+        // - Always rethrow `CancellationException` and enforce HTTP request timeouts / body size caps.
+        val allMatches = if (DEMO_TRACK.title.contains(query.query.trim(), ignoreCase = true)) {
             listOf(DEMO_TRACK.toSelectionEntry())
         } else {
             emptyList()
         }
+        val page = allMatches.drop(offset).take(limit)
+        val hasMorePages = page.isNotEmpty() && offset + page.size < allMatches.size
+        val effectiveTotal = if (hasMorePages) allMatches.size else offset + page.size
 
         return UserResult.Success(
             SearchResult(
-                entries = entries,
+                entries = page,
                 sourceId = id,
-                total = entries.size,
-            )
+                total = effectiveTotal,
+            ) {
+                hasMore = hasMorePages
+            }
         )
     }
 
@@ -43,6 +76,8 @@ class TemplateMusicSource(initialConfig: TemplateConfig = TemplateConfig()) :
         identifier: String,
         submitter: MoeMusicUser?,
     ): IdentifierResolutionResult {
+        // Always check ownership BEFORE checking `config.enabled`: foreign URLs/IDs must receive
+        // `Pass` even while this source is disabled so other sources can still resolve them.
         val trackId = identifier.removePrefix(IDENTIFIER_PREFIX).takeIf { it != identifier }
             ?: return IdentifierResolutionResult.Pass
 
@@ -83,17 +118,28 @@ class TemplateMusicSource(initialConfig: TemplateConfig = TemplateConfig()) :
         }
 
         // Resolve as late as possible. TrackInfo.id should be stable; playback URLs may expire.
-        return PlaybackResolution(PlaybackResource(url = "${normalizedBaseUrl(currentConfig.mediaBaseUrl)}/${track.id}.mp3")) {
-                // If your source supplies additional metadata (e.g. lufs, lyric) while resolving, you can supply them with `ResolvedTrackPatch`
-                trackPatch = ResolvedTrackPatch {
-                    loudness = LoudnessInfo {
-                        integratedLufs = -11.68
-                        peak = PeakInfo(1.0) {
-                            kind = PeakKind.UNKNOWN
-                        }
+        // - For expiring/signed URLs, populate `expiresAtEpochMs` so core caches the resource across
+        //   replays/seeks/late-joins and only re-resolves near expiry (keep any local metadata cache
+        //   TTL strictly shorter than the playback TTL rather than coupling to core's refresh margin).
+        // - For static URLs that do not expire, set `neverExpires = true` as shown below.
+        // - On upstream rate limits (HTTP 412/429, platform anti-bot codes), throw
+        //   `SourceRateLimitException` immediately without retrying so core cools down the source,
+        //   keeps queued user tracks intact, and auto-recovers after cooldown.
+        return PlaybackResolution(
+            PlaybackResource(url = "${normalizedBaseUrl(currentConfig.mediaBaseUrl)}/${track.id}.mp3") {
+                neverExpires = true
+            }
+        ) {
+            // If your source supplies additional metadata (e.g. lufs, lyric) while resolving, you can supply them with `ResolvedTrackPatch`
+            trackPatch = ResolvedTrackPatch {
+                loudness = LoudnessInfo {
+                    integratedLufs = -11.68
+                    peak = PeakInfo(1.0) {
+                        kind = PeakKind.UNKNOWN
                     }
                 }
             }
+        }
     }
 
     private fun normalizedBaseUrl(rawBaseUrl: String): String {

@@ -12,7 +12,9 @@ import org.lolicode.moemusic.api.model.TrackInfo
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 class TemplateMusicSourceTest {
 
@@ -51,11 +53,28 @@ class TemplateMusicSourceTest {
     }
 
     @Test
-    fun `disabled source blocks owned identifiers`() = runBlocking {
+    fun `disabled source passes foreign input and blocks owned identifiers`() = runBlocking {
         val source = TemplateMusicSource(TemplateConfig(enabled = false))
 
+        assertEquals(IdentifierResolutionResult.Pass, source.resolveIdentifier("other:demo-track", null))
         assertIs<IdentifierResolutionResult.Blocked>(source.resolveIdentifier("example:demo-track", null))
         Unit
+    }
+
+    @Test
+    fun `source advertises accurate capability flags and playback expiry metadata`() = runBlocking {
+        val source = TemplateMusicSource()
+
+        assertFalse(source.supportsDeferredMetadataRefresh)
+        assertFalse(source.supportsAutoplay)
+
+        val playback = source.resolve(
+            TrackInfo("demo-track", "Demo Track", emptyList(), 180_000L) {
+                sourceId = TemplatePlugin.SOURCE_ID
+            },
+            submitter = null,
+        ).playback
+        assertTrue(playback.neverExpires)
     }
 
     @Test

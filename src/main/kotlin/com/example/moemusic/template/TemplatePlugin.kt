@@ -37,7 +37,7 @@ object TemplatePlugin : Plugin {
     override val version: String = "1.0.0"
 
     /** Keep this range aligned with the MoeMusic API version your plugin was tested against. */
-    override val supportedApiVersions: String = ">=2.2.0 <3.0.0"
+    override val supportedApiVersions: String = ">=2.4.0 <3.0.0"
 
     override val configSpec: PluginConfigSpec<TemplateConfig> = pluginConfigSpec(::TemplateConfig) {
         boolean(
@@ -64,6 +64,8 @@ object TemplatePlugin : Plugin {
 
         /*
          * MoeMusic does not hot-unregister sources. Update runtime state when config changes.
+         * Core automatically clears its playback URL cache and resets this source's circuit
+         * breaker on config updates; clear any plugin-owned caches inside `updateConfig(...)`.
          */
         ctx.onConfigChanged(configSpec) { config ->
             source.updateConfig(config)
