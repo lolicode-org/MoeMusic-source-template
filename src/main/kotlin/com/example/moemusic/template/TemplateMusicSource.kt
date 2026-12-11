@@ -48,9 +48,10 @@ class TemplateMusicSource(initialConfig: TemplateConfig = TemplateConfig()) :
         // - Core computes `hasMore` from `offset + entries.size < total`; always clamp `total` to
         //   `offset + entries.size` when upstream returns an empty page or reaches the final page.
         // - If you cache search results, prefer immutable per-page cache entries over mutable streams.
-        // - Do NOT retry rate-limit responses (HTTP 412/429 or platform throttle codes); surface
-        //   `SourceRateLimitException` (or `error.moemusic.source.rate_limit`) so core opens its
-        //   per-source SEARCH circuit breaker without affecting active playback.
+        // - Do NOT retry rate-limit responses (HTTP 412/429 or platform throttle codes); log the
+        //   upstream status/error code and surface `SourceRateLimitException(diagnosticCause)` (or
+        //   `error.moemusic.source.rate_limit`) so core's per-source SEARCH circuit breaker records
+        //   clear operator diagnostics without affecting active playback.
         // - Always rethrow `CancellationException` and enforce HTTP request timeouts / body size caps.
         val allMatches = if (DEMO_TRACK.title.contains(query.query.trim(), ignoreCase = true)) {
             listOf(DEMO_TRACK.toSelectionEntry())
@@ -123,8 +124,9 @@ class TemplateMusicSource(initialConfig: TemplateConfig = TemplateConfig()) :
         //   TTL strictly shorter than the playback TTL rather than coupling to core's refresh margin).
         // - For static URLs that do not expire, set `neverExpires = true` as shown below.
         // - On upstream rate limits (HTTP 412/429, platform anti-bot codes), throw
-        //   `SourceRateLimitException` immediately without retrying so core cools down the source,
-        //   keeps queued user tracks intact, and auto-recovers after cooldown.
+        //   `SourceRateLimitException(diagnosticCause)` immediately without retrying (attaching an
+        //   upstream cause with HTTP status / error code so server logs explain the trigger); core
+        //   will handle grace retry, cooldown backoff, queue preservation, and auto-recovery.
         return PlaybackResolution(
             PlaybackResource(url = "${normalizedBaseUrl(currentConfig.mediaBaseUrl)}/${track.id}.mp3") {
                 neverExpires = true
