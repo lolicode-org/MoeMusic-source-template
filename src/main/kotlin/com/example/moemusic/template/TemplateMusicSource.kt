@@ -124,9 +124,10 @@ class TemplateMusicSource(initialConfig: TemplateConfig = TemplateConfig()) :
         //   TTL strictly shorter than the playback TTL rather than coupling to core's refresh margin).
         // - For static URLs that do not expire, set `neverExpires = true` as shown below.
         // - On upstream rate limits (HTTP 412/429, platform anti-bot codes), throw
-        //   `SourceRateLimitException(diagnosticCause)` immediately without retrying (attaching an
-        //   upstream cause with HTTP status / error code so server logs explain the trigger); core
-        //   will handle grace retry, cooldown backoff, queue preservation, and auto-recovery.
+        //   `SourceRateLimitException(diagnosticCause)` (attaching an upstream cause with HTTP
+        //   status / error code so server logs explain the trigger) once any plugin-owned retry
+        //   policy is exhausted; core does not retry failed plugin calls and will handle cooldown
+        //   backoff, queue preservation, and auto-recovery.
         return PlaybackResolution(
             PlaybackResource(url = "${normalizedBaseUrl(currentConfig.mediaBaseUrl)}/${track.id}.mp3") {
                 neverExpires = true
